@@ -12,6 +12,11 @@ import tseslint from 'typescript-eslint'
 
 export default [
   {
+    // The state machine map generator is an imperative Node script outside
+    // the TypeScript project; the rest of scripts/ is linted.
+    ignores: ['scripts/**/*.mjs'],
+  },
+  {
     plugins: {
       '@stylistic': stylistic,
     },
