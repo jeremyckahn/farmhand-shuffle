@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { it } from 'vitest'
+import type { AnyStateNode } from 'xstate'
 
 import { createMatchStateMachineContext } from '../src/game/services/Rules/createMatchStateMachineContext'
 import { machineConfig } from '../src/game/services/Rules/state-machine'
@@ -44,22 +45,18 @@ it('dumps the machine structure', () => {
     ...machineConfig,
   })
 
-  const sideEffects: Record<string, SideEffectFlags> = {}
+  const collectSideEffects = (
+    node: AnyStateNode
+  ): Array<[string, SideEffectFlags]> => [
+    [node.key, { entry: node.entry.length > 0, exit: node.exit.length > 0 }],
+    ...Object.values(node.states).flatMap(collectSideEffects),
+  ]
 
-  const walk = (node: any): void => {
-    if (typeof node.key === 'string' && node.key.length > 0) {
-      sideEffects[node.key] = {
-        entry: Boolean(node.entry?.length),
-        exit: Boolean(node.exit?.length),
-      }
-    }
-
-    for (const child of Object.values(node.states ?? {}) as any[]) {
-      walk(child)
-    }
-  }
-
-  walk(machine)
+  // Start at the root's children: the root itself is the machine, not a
+  // state that the docs describe.
+  const sideEffects: Record<string, SideEffectFlags> = Object.fromEntries(
+    Object.values(machine.root.states).flatMap(collectSideEffects)
+  )
 
   mkdirSync(dirname(MACHINE_DUMP_PATH), { recursive: true })
 

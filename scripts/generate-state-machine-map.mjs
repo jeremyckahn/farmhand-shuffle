@@ -10,13 +10,13 @@
  * The diagram comes exclusively from the machine's official xstate v5
  * `toJSON()` descriptor — never from scraping source files. The SVG is
  * rendered headlessly by a system Chrome (override with CHROME_PATH) using
- * mermaid with `htmlLabels: false`, so labels are pure `<text>` elements
- * that render in native viewers (foreignObject labels are invisible in
- * many of them).
+ * the mermaid devDependency (no network access needed) with
+ * `htmlLabels: false`, so labels are pure `<text>` elements that render in
+ * native viewers (foreignObject labels are invisible in many of them).
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import puppeteer from 'puppeteer-core'
@@ -30,21 +30,31 @@ const DUMP_PATH = join(
   'machine-dump.json'
 )
 
-// Pinned so regenerations are byte-stable; bump deliberately when the
-// committed docs are re-verified against a new mermaid release.
-const MERMAID_CDN_VERSION = '11.17.2'
+// The mermaid version is pinned exactly in package.json (devDependencies) so
+// that regenerations are reproducible; bump it deliberately and regenerate.
+const MERMAID_BUNDLE_PATH = join(
+  REPO_ROOT,
+  'node_modules',
+  'mermaid',
+  'dist',
+  'mermaid.min.js'
+)
 
-// Replaces mermaid's timestamp-based element ids so repeated runs produce
-// identical files.
+// Mermaid prefixes element ids with the render id; a fixed one (rather than
+// its timestamp-based default) keeps repeated runs identical.
 const STABLE_ID = 'mermaid-state-machine'
 
 const CHROME_CANDIDATES = [
-  process.env.CHROME_PATH,
-  '/usr/bin/google-chrome',
-  '/usr/bin/google-chrome-stable',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-].filter(Boolean)
+  ...new Set(
+    [
+      process.env.CHROME_PATH,
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+    ].filter(Boolean)
+  ),
+]
 
 if (!existsSync(DUMP_PATH)) {
   console.error(
@@ -92,26 +102,38 @@ if (rootInitial && rootInitial.length > 0) {
   lines.push('')
 }
 
+let transitionCount = 0
 let edgeCount = 0
 
 function emitTransitions(node, pad) {
+  // Mermaid draws parallel edges (same source and target) on top of each
+  // other, so their labels overlap and only one is readable. Merge them into
+  // a single edge with one label line per transition instead.
+  const labelsByTarget = new Map()
+
   for (const [event, transitions] of Object.entries(node.on ?? {})) {
     for (const transition of transitions) {
       const guard = transition.guard ? ` [${transition.guard}]` : ''
       const targets = transition.target ?? []
 
-      if (targets.length === 0) {
-        // Action-only (internal) transition: the state handles the event
-        // without leaving.
-        lines.push(`${pad}${node.key} --> ${node.key}: ${event}${guard}`)
-        edgeCount += 1
-      } else {
-        for (const target of targets) {
-          lines.push(`${pad}${node.key} --> ${leaf(target)}: ${event}${guard}`)
-          edgeCount += 1
-        }
+      // A transition without a target is action-only (internal): the state
+      // handles the event without leaving, drawn as a self-loop.
+      const targetKeys =
+        targets.length === 0 ? [node.key] : targets.map(target => leaf(target))
+
+      for (const targetKey of targetKeys) {
+        labelsByTarget.set(targetKey, [
+          ...(labelsByTarget.get(targetKey) ?? []),
+          `${event}${guard}`,
+        ])
+        transitionCount += 1
       }
     }
+  }
+
+  for (const [targetKey, labels] of labelsByTarget) {
+    lines.push(`${pad}${node.key} --> ${targetKey}: ${labels.join('<br/>')}`)
+    edgeCount += 1
   }
 }
 
@@ -249,6 +271,12 @@ md.push(
 )
 md.push('  the event — running actions, usually raising a follow-up event —')
 md.push('  without leaving the state.')
+md.push(
+  '- **Multi-line labels** combine several transitions between the same two'
+)
+md.push(
+  '  states (one line per transition) so that their labels do not overlap.'
+)
 md.push('- **`[GUARD]`** labels are the named guards from `createMachine.ts`.')
 md.push(
   "- **`[*]`** marks initial states; `DONE` is the bot turn's final state."
@@ -321,25 +349,6 @@ md.push('')
 writeFileSync(MD_PATH, md.join('\n'), 'utf8')
 
 // --- SVG export (headless Chrome + pinned mermaid) ---
-function buildExportHtml(mermaidSource) {
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<script src="https://cdn.jsdelivr.net/npm/mermaid@${MERMAID_CDN_VERSION}/dist/mermaid.min.js"></script>
-</head>
-<body>
-<pre class="mermaid">
-${mermaidSource}
-</pre>
-<script>
-  mermaid.initialize({ startOnLoad: true, htmlLabels: false, theme: 'default' })
-</script>
-</body>
-</html>
-`
-}
-
 function composeStandaloneSvg(nestedSvgMarkup, width, height) {
   const PAD = 24
   const HEADER = 110
@@ -365,19 +374,32 @@ async function exportSvg() {
 
   if (!executablePath) {
     console.error(
-      'No system Chrome found (looked for google-chrome/chromium; set CHROME_PATH to override).\n' +
-        'docs/state-machine.md was regenerated, but docs/state-machine.svg was NOT —\n' +
-        'see src/game/AGENTS.md for the manual browser export procedure.'
+      [
+        'No Chrome or Chromium executable found. Looked for:',
+        ...CHROME_CANDIDATES.map(candidate => `  - ${candidate}`),
+        '',
+        'To fix: install Google Chrome or Chromium, or set CHROME_PATH to an',
+        'existing Chrome/Chromium executable, then rerun',
+        '`npm run generate:state-machine-map`.',
+        '',
+        'docs/state-machine.md was regenerated, but docs/state-machine.svg was',
+        'NOT, so the two are out of sync: do not commit them until the SVG has',
+        'been regenerated too.',
+      ].join('\n')
     )
 
     return false
   }
 
-  const workDir = dirname(DUMP_PATH)
-  const htmlPath = join(workDir, 'svg-export.html')
+  if (!existsSync(MERMAID_BUNDLE_PATH)) {
+    console.error(
+      `Missing mermaid bundle at ${MERMAID_BUNDLE_PATH}.\n` +
+        'Run `npm install` (mermaid is a devDependency), then rerun\n' +
+        '`npm run generate:state-machine-map`.'
+    )
 
-  mkdirSync(workDir, { recursive: true })
-  writeFileSync(htmlPath, buildExportHtml(mermaid), 'utf8')
+    return false
+  }
 
   const browser = await puppeteer.launch({
     executablePath,
@@ -387,17 +409,35 @@ async function exportSvg() {
   try {
     const page = await browser.newPage()
 
-    await page.goto(`file://${htmlPath}`, {
-      waitUntil: 'networkidle0',
-      timeout: 60000,
+    // With `htmlLabels: false`, mermaid wraps edge labels at a hardcoded 200px
+    // and breaks words that are longer than that mid-word
+    // (`PROMPT_PLAYER_FOR_ / SETUP_ACTION`); no config option changes it. Its
+    // fit check is the only thing that measures text with
+    // getComputedTextLength (the layout uses getBBox), so reporting a zero
+    // length makes every line "fit" and disables the wrapping.
+    await page.evaluate(() => {
+      SVGTextContentElement.prototype.getComputedTextLength = () => 0
     })
 
-    await page.waitForSelector('.mermaid svg', { timeout: 30000 })
+    await page.addScriptTag({ path: MERMAID_BUNDLE_PATH })
 
-    let markup = await page.$eval('.mermaid svg', element => element.outerHTML)
+    // This callback runs in the page, so `window.mermaid` is the bundle's
+    // global, not this script's `mermaid` source string.
+    let markup = await page.evaluate(
+      async (mermaidSource, stableId) => {
+        window.mermaid.initialize({
+          startOnLoad: false,
+          htmlLabels: false,
+          theme: 'default',
+        })
 
-    // Stable ids across runs (mermaid embeds a timestamp-based id).
-    markup = markup.replaceAll(/mermaid-\d+/g, STABLE_ID)
+        const { svg } = await window.mermaid.render(stableId, mermaidSource)
+
+        return svg
+      },
+      mermaid,
+      STABLE_ID
+    )
 
     // Native coordinate space comes from the viewBox, not the rendered
     // bounding box (which is container-scaled).
@@ -439,7 +479,7 @@ async function exportSvg() {
 const svgOk = await exportSvg()
 
 console.log(
-  `md: ${edgeCount} transitions, ${allKeys.length} states → docs/state-machine.md`
+  `md: ${transitionCount} transitions (${edgeCount} edges), ${allKeys.length} states → docs/state-machine.md`
 )
 
 if (!svgOk) {
