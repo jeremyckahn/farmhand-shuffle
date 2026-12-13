@@ -14,39 +14,39 @@ The rules engine is an XState v5 state machine:
   `README.md`
 
 **Never hand-edit these files, and never trace the diagram from source by
-hand.** They are generated from the machine's runtime structure.
+hand.** They are generated artifacts.
 
 Any change to the machine's states, transitions, events, or guards — including
 renames, new events, changed targets, new or removed guards, and changes to
 initial or final states — must regenerate both docs in the same commit as the
 code change. If state roles change, also update the prose in this directory's
-`README.md` and the tables in `docs/state-machine.md`.
+`README.md` and the state/phase/guard descriptions in
+`scripts/generate-state-machine-map.mjs` (the tables in the generated
+markdown come from there).
 
-### Regeneration procedure
+### Regeneration
 
-1. Build the machine exactly the way production does — the same call as
-   `RulesService.createMatchStateMachine`:
-   `createMachine({ context: createMatchStateMachineContext(), ...machineConfig })`.
-2. Dump it from a throwaway vitest spec (`npx vitest run <file>`; bare
-   node/tsx cannot resolve the repo's extensionless TS imports):
-   - `machine.toJSON()` — the official xstate v5 descriptor: states,
-     transitions, events, named guards, and initial/final markers.
-   - Walk the StateNode tree (`node.states`, `node.transitions`, `node.entry`,
-     `node.exit`) for entry/exit side-effect flags — the descriptor
-     serializes inline closure actions opaquely.
-3. Emit `docs/state-machine.md` from the descriptor as `stateDiagram-v2`:
-   composite blocks for states with children, `EVENT [GUARD]` labels,
-   self-loops for action-only (targetless) transitions, `[*]` initial edges,
-   plus the state/phase/guard tables.
-4. Re-export `docs/state-machine.svg`: render the Mermaid with
+Run `npm run generate:state-machine-map` from the repo root. It:
+
+1. Builds the machine exactly the way production does (the same call as
+   `RulesService.createMatchStateMachine`) and dumps its official
+   `toJSON()` descriptor plus entry/exit side-effect flags
+   (`scripts/dump-machine-state.test.ts`, run through
+   `scripts/vitest.dump.config.mts` — the dump spec is a tool, not a test,
+   and the root vitest config excludes `scripts/**`).
+2. Regenerates `docs/state-machine.md` (Mermaid + tables) and
+   `docs/state-machine.svg` from the dump
+   (`scripts/generate-state-machine-map.mjs`). The SVG is a headless Chrome
+   render of the Mermaid source with a pinned mermaid version and
    `htmlLabels: false` (foreignObject labels render blank in many native
-   viewers), size the output from the SVG `viewBox` (not the bounding rect),
-   emit a single `xmlns` attribute, and validate the result with a strict XML
-   parser.
-5. Delete the throwaway spec — the commit should contain only the regenerated
-   docs.
-6. Run `npm run check` before committing (the pre-commit hook enforces it
-   too).
+   viewers). It needs a system Chrome (`google-chrome`/`chromium`, override
+   with `CHROME_PATH`); if none is found the script warns and exits nonzero,
+   leaving the SVG stale.
+3. Prettier-formats the markdown.
+
+Then check `git diff docs/`: apart from the machine change you just made, the
+regenerated docs must be identical — the pipeline is byte-stable, so any diff
+means the committed docs were stale (or the generator changed).
 
 ### Pitfalls
 
@@ -55,3 +55,5 @@ code change. If state roles change, also update the prose in this directory's
   state value — it is not a whole-tree dumper.
 - A duplicate `xmlns` attribute makes an exported SVG invalid XML; browsers
   then render the header but a blank diagram.
+- Mermaid embeds timestamp-based element ids; the generator normalizes them so
+  repeated runs produce identical files.

@@ -17,7 +17,7 @@ const vitestConfig = vitestDefineConfig({
     environment: 'jsdom',
     setupFiles: './src/setupTests.ts',
     restoreMocks: true,
-    exclude: [...configDefaults.exclude, '.claude/**'],
+    exclude: [...configDefaults.exclude, '.claude/**', 'scripts/**'],
     coverage: {
       reporter: ['text', 'html'],
       exclude: [
